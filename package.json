@@ -1,0 +1,179 @@
+{
+  "name": "@co-company/http",
+  "version": "1.0.0",
+  "description": "Zero-dependency, Temporal-native, Fetch-based TypeScript HTTP client with idempotency-aware retries, interceptors, OAuth2 client_credentials, correlation IDs, and typed errors for C. O. Company.",
+  "type": "module",
+  "license": "MIT",
+  "author": "C. O. Company",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/COCompany-Packages/http.git"
+  },
+  "homepage": "https://github.com/COCompany-Packages/http#readme",
+  "bugs": {
+    "url": "https://github.com/COCompany-Packages/http/issues"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "main": "./dist/cjs/index.cjs",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./client": {
+      "types": "./dist/types/client/index.d.ts",
+      "import": "./dist/esm/client/index.js",
+      "require": "./dist/cjs/client/index.cjs"
+    },
+    "./errors": {
+      "types": "./dist/types/errors/index.d.ts",
+      "import": "./dist/esm/errors/index.js",
+      "require": "./dist/cjs/errors/index.cjs"
+    },
+    "./retry": {
+      "types": "./dist/types/retry/index.d.ts",
+      "import": "./dist/esm/retry/index.js",
+      "require": "./dist/cjs/retry/index.cjs"
+    },
+    "./circuit-breaker": {
+      "types": "./dist/types/circuit-breaker/index.d.ts",
+      "import": "./dist/esm/circuit-breaker/index.js",
+      "require": "./dist/cjs/circuit-breaker/index.cjs"
+    },
+    "./interceptors": {
+      "types": "./dist/types/interceptors/index.d.ts",
+      "import": "./dist/esm/interceptors/index.js",
+      "require": "./dist/cjs/interceptors/index.cjs"
+    },
+    "./oauth2": {
+      "types": "./dist/types/oauth2/index.d.ts",
+      "import": "./dist/esm/oauth2/index.js",
+      "require": "./dist/cjs/oauth2/index.cjs"
+    },
+    "./types": {
+      "types": "./dist/types/types/index.d.ts",
+      "import": "./dist/esm/types/index.js",
+      "require": "./dist/cjs/types/index.cjs"
+    },
+    "./angular": {
+      "types": "./dist/types/adapters/angular.d.ts",
+      "import": "./dist/esm/adapters/angular.js",
+      "require": "./dist/cjs/adapters/angular.cjs"
+    },
+    "./express": {
+      "types": "./dist/types/adapters/express.d.ts",
+      "import": "./dist/esm/adapters/express.js",
+      "require": "./dist/cjs/adapters/express.cjs"
+    },
+    "./nestjs": {
+      "types": "./dist/types/adapters/nestjs.d.ts",
+      "import": "./dist/esm/adapters/nestjs.js",
+      "require": "./dist/cjs/adapters/nestjs.cjs"
+    },
+    "./fastify": {
+      "types": "./dist/types/adapters/fastify.d.ts",
+      "import": "./dist/esm/adapters/fastify.js",
+      "require": "./dist/cjs/adapters/fastify.cjs"
+    },
+    "./hono": {
+      "types": "./dist/types/adapters/hono.d.ts",
+      "import": "./dist/esm/adapters/hono.js",
+      "require": "./dist/cjs/adapters/hono.cjs"
+    },
+    "./koa": {
+      "types": "./dist/types/adapters/koa.d.ts",
+      "import": "./dist/esm/adapters/koa.js",
+      "require": "./dist/cjs/adapters/koa.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.es.md",
+    "CHANGELOG.md",
+    "CHANGELOG.es.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "co-company",
+    "http",
+    "http-client",
+    "fetch",
+    "typescript",
+    "temporal",
+    "retry",
+    "interceptors",
+    "oauth2",
+    "idempotency",
+    "correlation-id"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "build:esm": "tsc -p tsconfig.esm.json",
+    "build:cjs": "tsc -p tsconfig.cjs.json && node scripts/rename-cjs.mjs",
+    "build:types": "tsc -p tsconfig.types.json",
+    "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:types",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src tests",
+    "check:policy": "node scripts/check-policy.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "node scripts/integration-smoke.mjs",
+    "docs:api": "typedoc --options typedoc.json",
+    "version:bump": "node scripts/bump-version.mjs",
+    "changelog:update": "node scripts/update-changelog.mjs",
+    "prepublishOnly": "npm run check:policy && npm run typecheck && npm run lint && npm run build && npm test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@angular/common": ">=22.0.0 <24.0.0",
+    "@angular/core": ">=22.0.0 <24.0.0",
+    "@co-company/logger": "latest",
+    "@nestjs/common": ">=10.0.0 <13.0.0",
+    "express": ">=4.18.0 <6.0.0",
+    "fastify": ">=4.0.0 <6.0.0",
+    "hono": ">=4.0.0 <6.0.0",
+    "koa": ">=2.14.0 <4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@angular/common": { "optional": true },
+    "@angular/core": { "optional": true },
+    "@co-company/logger": { "optional": true },
+    "@nestjs/common": { "optional": true },
+    "express": { "optional": true },
+    "fastify": { "optional": true },
+    "hono": { "optional": true },
+    "koa": { "optional": true }
+  },
+  "devDependencies": {
+    "@angular/common": "^22.3.4",
+    "@angular/core": "^22.3.4",
+    "@eslint/js": "^10.0.1",
+    "@hono/node-server": "^2.1.13",
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
+    "@types/express": "^5.0.6",
+    "@types/koa": "^3.0.6",
+    "@types/node": ">=26.0.0",
+    "eslint": "^10.17.0",
+    "express": "^5.3.0",
+    "fastify": "^5.12.10",
+    "hono": "^5.0.5",
+    "koa": "^3.3.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typedoc": "^0.28.20",
+    "typescript": ">=6.0.0",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}

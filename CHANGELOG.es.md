@@ -1,0 +1,16 @@
+# Registro de Cambios — `@co-company/http`
+
+> **Idioma:** [English](./CHANGELOG.md) | **Español**
+
+Todas las publicaciones automáticas en npm y cambios de `@co-company/http` se registran en este archivo.
+
+<!-- releases -->
+
+## [Sin publicar]
+
+### Arquitectura del paquete
+- Cliente `HttpClient` basado en Fetch (`@co-company/http`) con reintentos exponenciales + *jitter*, `Retry-After` (TC39 `Temporal`), `X-Correlation-Id`, `Idempotency-Key`, OAuth2 `client_credentials` (`@co-company/http/oauth2`) y errores tipados (`@co-company/http/errors`).
+- API extensible de interceptores personalizados (`createInterceptor`, `createRequestInterceptor`, `createResponseInterceptor`, `createErrorInterceptor`, `composeInterceptors`, registro dinámico `client.use()`/`useRequest()`/`useResponse()`/`useError()`/`removeInterceptor()`, filtros `match` por ruta/método/host, transformación de respuestas y recuperación o reemplazo de errores).
+- `CircuitBreaker` de 3 estados (`@co-company/http/circuit-breaker`) con ventana deslizante `Temporal`, cooldown, configuración por host/ruta y eventos observables vía `@co-company/logger`.
+- Adaptadores de frameworks verificados con pruebas E2E reales: Angular (`>=22.0.0 <24.0.0`), Express, NestJS, Fastify, Hono y Koa.
+- Controles de calidad: pruebas con Vitest, ESLint (`no-console: "error"`) y documentación API con TypeDoc (`npm run docs:api`).
