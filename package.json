@@ -1,6 +1,6 @@
 {
   "name": "@co-company/http",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency, Temporal-native, Fetch-based TypeScript HTTP client with idempotency-aware retries, interceptors, OAuth2 client_credentials, correlation IDs, and typed errors for C. O. Company.",
   "type": "module",
   "license": "MIT",
@@ -144,14 +144,30 @@
     "koa": ">=2.14.0 <4.0.0"
   },
   "peerDependenciesMeta": {
-    "@angular/common": { "optional": true },
-    "@angular/core": { "optional": true },
-    "@co-company/logger": { "optional": true },
-    "@nestjs/common": { "optional": true },
-    "express": { "optional": true },
-    "fastify": { "optional": true },
-    "hono": { "optional": true },
-    "koa": { "optional": true }
+    "@angular/common": {
+      "optional": true
+    },
+    "@angular/core": {
+      "optional": true
+    },
+    "@co-company/logger": {
+      "optional": true
+    },
+    "@nestjs/common": {
+      "optional": true
+    },
+    "express": {
+      "optional": true
+    },
+    "fastify": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    },
+    "koa": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@angular/common": "^22.3.4",
