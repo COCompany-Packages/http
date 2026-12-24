@@ -1,6 +1,6 @@
 {
   "name": "@co-company/http",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Zero-dependency, Temporal-native, Fetch-based TypeScript HTTP client with idempotency-aware retries, interceptors, OAuth2 client_credentials, correlation IDs, and typed errors for C. O. Company.",
   "type": "module",
   "license": "MIT",
