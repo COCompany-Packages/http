@@ -597,3 +597,12 @@ export class HttpClient {
 export function createHttpClient(options?: HttpClientOptions): HttpClient {
     return new HttpClient(options);
 }
+
+export {
+    configureHttpClient,
+    getHttpClient,
+    http,
+    isHttpClientConfigured,
+    resetHttpClient,
+    type GlobalHttpClient,
+} from "./default.js";

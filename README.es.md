@@ -24,8 +24,8 @@ Peer dependencies opcionales (instala únicamente las que utilice tu proyecto):
 
 | Subruta | Contenido |
 | --- | --- |
-| `@co-company/http` | API pública completa (`createHttpClient`, `HttpClient`, interceptores, circuit breaker, retry, OAuth2, errores, tipos) |
-| `@co-company/http/client` | `HttpClient`, `createHttpClient` |
+| `@co-company/http` | API pública completa (`http`, `configureHttpClient`, `getHttpClient`, `isHttpClientConfigured`, `resetHttpClient`, `createHttpClient`, `HttpClient`, interceptores, circuit breaker, retry, OAuth2, errores, tipos) |
+| `@co-company/http/client` | `HttpClient`, `createHttpClient`, `http`, `configureHttpClient`, `getHttpClient`, `isHttpClientConfigured`, `resetHttpClient` |
 | `@co-company/http/interceptors` | Constructores de interceptores propios (`createInterceptor`, `createRequestInterceptor`, `createResponseInterceptor`, `createErrorInterceptor`, `composeInterceptors`, `matchesInterceptor`) + interceptores incluidos (`createBearerAuthInterceptor`, `createApiKeyInterceptor`, `createDefaultHeadersInterceptor`, `createLoggingInterceptor`) |
 | `@co-company/http/circuit-breaker` | `CircuitBreaker`, `createCircuitBreaker`, `CircuitState`, `CircuitBreakerPolicy`, `CircuitBreakerEvent` |
 | `@co-company/http/retry` | `normalizeRetryPolicy`, `computeBackoffDelayMs`, `parseRetryAfterMs`, `shouldRetryAttempt` |
@@ -76,6 +76,31 @@ const metaRes = await api.requestWithMeta<Order>({
   path: '/orders/123',
   parse: (raw) => OrderSchema.parse(raw), // compatible con Zod o cualquier validador en runtime
 });
+```
+
+### Cliente global de aplicación (`configureHttpClient` y `http`)
+Configura un único `HttpClient` una sola vez en el arranque (`root.ts` / `main.ts`) con `baseUrl`, `defaultHeaders`, `interceptors`, `retry`, `circuitBreaker` y `logger`, e importa `http` directamente desde cualquier archivo de tu API. Las instancias creadas con `createHttpClient(...)` o `new HttpClient(...)` siguen siendo 100 % independientes; los adaptadores (`express`, `fastify`, `koa`, `hono`, `nestjs`, `angular`) reutilizan automáticamente el cliente global si no pasas `client` explícito.
+
+```ts
+// root.ts (una sola vez al iniciar)
+import { configureHttpClient, createRequestInterceptor } from '@co-company/http';
+import { logger } from '@co-company/logger';
+
+configureHttpClient({
+  baseUrl: 'https://api.example.com/v1',
+  timeoutMs: 8_000,
+  logger,
+  interceptors: [
+    createRequestInterceptor((ctx) => {
+      ctx.headers['X-Service'] = 'orders-api';
+    }),
+  ],
+});
+
+// cualquier-servicio.ts (puedes importar `http` arriba del archivo aunque configureHttpClient corra después)
+import { http } from '@co-company/http';
+
+const users = await http.get<User[]>('/users');
 ```
 
 ### Extender un cliente (`client.extend()`)

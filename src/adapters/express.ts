@@ -1,4 +1,9 @@
-import { createHttpClient, type HttpClient } from "../client/index.js";
+import type { HttpClient } from "../client/index.js";
+import {
+    extractHttpClientOptions,
+    getHttpClient,
+    resolveAdapterHttpClient,
+} from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 
 export interface ExpressLikeRequest {
@@ -37,10 +42,13 @@ function readHeader(
 export function createExpressHttpMiddleware(
     options: ExpressHttpAdapterOptions = {},
 ): (req: ExpressLikeRequest, res: ExpressLikeResponse, next: ExpressNextFn) => void {
-    const baseClient = options.client ?? createHttpClient(options);
+    const { hasOverrides } = extractHttpClientOptions(options);
+    const fixedBaseClient =
+        options.client || hasOverrides ? resolveAdapterHttpClient(options) : null;
     const headerName = (options.correlationHeader ?? "x-correlation-id").toLowerCase();
 
     return (req, res, next) => {
+        const baseClient = fixedBaseClient ?? getHttpClient();
         const correlationId =
             readHeader(req.headers, headerName) ??
             (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"

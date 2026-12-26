@@ -24,8 +24,8 @@ Optional peer dependencies (only install the ones you use):
 
 | Subpath | Contents |
 | --- | --- |
-| `@co-company/http` | Complete public API (`createHttpClient`, `HttpClient`, interceptors, circuit breaker, retry, OAuth2, errors, types) |
-| `@co-company/http/client` | `HttpClient`, `createHttpClient` |
+| `@co-company/http` | Complete public API (`http`, `configureHttpClient`, `getHttpClient`, `isHttpClientConfigured`, `resetHttpClient`, `createHttpClient`, `HttpClient`, interceptors, circuit breaker, retry, OAuth2, errors, types) |
+| `@co-company/http/client` | `HttpClient`, `createHttpClient`, `http`, `configureHttpClient`, `getHttpClient`, `isHttpClientConfigured`, `resetHttpClient` |
 | `@co-company/http/interceptors` | Custom interceptor builders (`createInterceptor`, `createRequestInterceptor`, `createResponseInterceptor`, `createErrorInterceptor`, `composeInterceptors`, `matchesInterceptor`) + built-ins (`createBearerAuthInterceptor`, `createApiKeyInterceptor`, `createDefaultHeadersInterceptor`, `createLoggingInterceptor`) |
 | `@co-company/http/circuit-breaker` | `CircuitBreaker`, `createCircuitBreaker`, `CircuitState`, `CircuitBreakerPolicy`, `CircuitBreakerEvent` |
 | `@co-company/http/retry` | `normalizeRetryPolicy`, `computeBackoffDelayMs`, `parseRetryAfterMs`, `shouldRetryAttempt` |
@@ -76,6 +76,31 @@ const metaRes = await api.requestWithMeta<Order>({
   path: '/orders/123',
   parse: (raw) => OrderSchema.parse(raw), // works with Zod or any runtime validator
 });
+```
+
+### Global App-Wide Client (`configureHttpClient` & `http`)
+Configure one shared `HttpClient` once at startup (e.g. `root.ts` / `main.ts`) with `baseUrl`, `defaultHeaders`, `interceptors`, `retry`, `circuitBreaker`, and `logger`, then import `http` anywhere in your app. Independent `createHttpClient(...)` / `new HttpClient(...)` instances remain completely isolated from this global context; framework adapters (`express`, `fastify`, `koa`, `hono`, `nestjs`, `angular`) automatically reuse it when no explicit `client` is passed.
+
+```ts
+// root.ts (once at startup)
+import { configureHttpClient, createRequestInterceptor } from '@co-company/http';
+import { logger } from '@co-company/logger';
+
+configureHttpClient({
+  baseUrl: 'https://api.example.com/v1',
+  timeoutMs: 8_000,
+  logger,
+  interceptors: [
+    createRequestInterceptor((ctx) => {
+      ctx.headers['X-Service'] = 'orders-api';
+    }),
+  ],
+});
+
+// any-service.ts (import `http` directly — even if imported before `configureHttpClient` runs)
+import { http } from '@co-company/http';
+
+const users = await http.get<User[]>('/users');
 ```
 
 ### Extending a Client (`client.extend()`)

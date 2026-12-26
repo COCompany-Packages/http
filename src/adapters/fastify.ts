@@ -1,4 +1,9 @@
-import { createHttpClient, type HttpClient } from "../client/index.js";
+import type { HttpClient } from "../client/index.js";
+import {
+    extractHttpClientOptions,
+    getHttpClient,
+    resolveAdapterHttpClient,
+} from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 
 export interface FastifyLikeRequest {
@@ -33,13 +38,17 @@ export function registerFastifyHttp(
     fastify: FastifyLikeInstance,
     options: FastifyHttpAdapterOptions = {},
 ): HttpClient {
-    const baseClient = options.client ?? createHttpClient(options);
+    const { hasOverrides } = extractHttpClientOptions(options);
+    const fixedBaseClient =
+        options.client || hasOverrides ? resolveAdapterHttpClient(options) : null;
+    const initialClient = fixedBaseClient ?? getHttpClient();
     const headerName = (options.correlationHeader ?? "x-correlation-id").toLowerCase();
 
-    fastify.decorate?.("http", baseClient);
+    fastify.decorate?.("http", initialClient);
     fastify.decorateRequest?.("http", null);
 
     fastify.addHook("onRequest", async (request, reply) => {
+        const baseClient = fixedBaseClient ?? getHttpClient();
         const raw = request.headers[headerName];
         const incoming =
             typeof raw === "string" && raw.trim()
@@ -60,5 +69,5 @@ export function registerFastifyHttp(
         });
     });
 
-    return baseClient;
+    return initialClient;
 }

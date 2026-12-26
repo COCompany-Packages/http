@@ -1,4 +1,9 @@
-import { createHttpClient, type HttpClient } from "../client/index.js";
+import type { HttpClient } from "../client/index.js";
+import {
+    extractHttpClientOptions,
+    getHttpClient,
+    resolveAdapterHttpClient,
+} from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 
 export interface HonoLikeContext {
@@ -25,11 +30,14 @@ export interface HonoHttpAdapterOptions extends HttpClientOptions {
 export function createHonoHttpMiddleware(
     options: HonoHttpAdapterOptions = {},
 ): (c: HonoLikeContext, next: HonoNextFn) => Promise<void> {
-    const baseClient = options.client ?? createHttpClient(options);
+    const { hasOverrides } = extractHttpClientOptions(options);
+    const fixedBaseClient =
+        options.client || hasOverrides ? resolveAdapterHttpClient(options) : null;
     const headerName = options.correlationHeader ?? "x-correlation-id";
     const contextKey = options.contextKey ?? "http";
 
     return async (c, next) => {
+        const baseClient = fixedBaseClient ?? getHttpClient();
         const correlationId =
             c.req.header(headerName)?.trim() ||
             (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"

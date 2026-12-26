@@ -2,7 +2,8 @@
  * `@co-company/http/angular` — Angular >= 22 (<24) DI adapter & provider factory
  * (zero `node:*` imports, browser & SSR compatible).
  */
-import { createHttpClient, type HttpClient } from "../client/index.js";
+import type { HttpClient } from "../client/index.js";
+import { resolveAdapterHttpClient } from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 
 /**
@@ -24,7 +25,7 @@ export interface AngularHttpProviderOptions extends HttpClientOptions {
  * Creates a browser/SSR-compatible `HttpClient` for Angular >= 22 applications.
  */
 export function createAngularHttpClient(options: AngularHttpProviderOptions = {}): HttpClient {
-    return options.client ?? createHttpClient(options);
+    return resolveAdapterHttpClient(options);
 }
 
 /**

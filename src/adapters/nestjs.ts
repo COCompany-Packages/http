@@ -1,4 +1,5 @@
-import { createHttpClient, type HttpClient } from "../client/index.js";
+import type { HttpClient } from "../client/index.js";
+import { resolveAdapterHttpClient } from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 import {
     createExpressHttpMiddleware,
@@ -35,7 +36,7 @@ export interface NestHttpModuleOptions extends HttpClientOptions {
  */
 export class CoHttpNestModule {
     static forRoot(options: NestHttpModuleOptions = {}): NestDynamicModuleLike {
-        const client = options.client ?? createHttpClient(options);
+        const client = resolveAdapterHttpClient(options);
         return {
             module: CoHttpNestModule,
             global: options.isGlobal ?? true,
@@ -53,7 +54,7 @@ export function createNestHttpProvider(
 ): NestValueProvider<HttpClient> {
     return {
         provide: CO_HTTP_CLIENT_TOKEN,
-        useValue: options.client ?? createHttpClient(options),
+        useValue: resolveAdapterHttpClient(options),
     };
 }
 

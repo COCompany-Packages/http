@@ -30,13 +30,66 @@ Este módulo expone `HttpClient` y la función fábrica `createHttpClient`, impl
 
 ### `createHttpClient(options?)`
 
-Función fábrica recomendada que devuelve `new HttpClient(options)`.
+Función fábrica recomendada que devuelve `new HttpClient(options)` (instancia independiente que **no** hereda el contexto global).
 
 | Nombre | Tipo | Por defecto | Qué hace |
 | --- | --- | --- | --- |
 | `options` | `HttpClientOptions \| undefined` | `{}` | Configuración base del cliente HTTP (ver tabla de `HttpClientOptions` más abajo). |
 
 **Retorno:** `HttpClient`.
+
+---
+
+### Singleton global (`http`, `configureHttpClient`, `getHttpClient`, `isHttpClientConfigured`, `resetHttpClient`)
+
+Permite configurar un único `HttpClient` general una sola vez en `root.ts` / `main.ts` (incluidos `interceptors`, `baseUrl`, `defaultHeaders`, `retry`, `circuitBreaker`, `logger`) e importar `http` desde cualquier archivo del proyecto:
+
+| Símbolo | Firma | Qué hace |
+| --- | --- | --- |
+| `configureHttpClient(config)` | `(config: HttpClientOptions \| HttpClient) => HttpClient` | Configura o reemplaza la instancia global del proceso. |
+| `http` | `GlobalHttpClient` | Fachada singleton estable (delega dinámicamente al cliente global activo; segura para importar antes de ejecutar `configureHttpClient`). |
+| `getHttpClient()` | `() => HttpClient` | Devuelve la instancia global configurada (inicializada con defaults si aún no se configuró). |
+| `isHttpClientConfigured()` | `() => boolean` | Indica si `configureHttpClient(...)` fue ejecutado y no reseteado. |
+| `resetHttpClient()` | `() => void` | Limpia la instancia global (útil para pruebas unitarias aisladas). |
+
+```ts
+// 1. En el arranque de la aplicación (root.ts / main.ts)
+import {
+    configureHttpClient,
+    createBearerAuthInterceptor,
+    createRequestInterceptor,
+} from "@co-company/http";
+import { logger } from "@co-company/logger";
+
+configureHttpClient({
+    baseUrl: "https://api.cocompany.com/v1",
+    timeoutMs: 8_000,
+    defaultHeaders: { "X-Service": "orders-api" },
+    logger,
+    retry: { maxRetries: 2, baseDelayMs: 200 },
+    circuitBreaker: { failureThreshold: 5, openTimeoutMs: 30_000 },
+    interceptors: [
+        createBearerAuthInterceptor(() => process.env.SERVICE_TOKEN ?? ""),
+        createRequestInterceptor((ctx) => {
+            ctx.headers["X-Region"] = "us-central1";
+        }, { name: "region-header" }),
+    ],
+});
+
+// 2. En cualquier servicio o módulo (sin volver a configurar nada)
+import { createHttpClient, http } from "@co-company/http";
+
+export async function listUsers() {
+    // Usa automáticamente baseUrl, headers, interceptores, retry, circuitBreaker y logger globales
+    return http.get<Array<{ id: string; name: string }>>("/users");
+}
+
+// También puedes registrar interceptores dinámicos o derivar con overrides:
+const billingHttp = http.extend({ baseUrl: "https://billing.cocompany.com" });
+
+// Mientras que `createHttpClient(...)` sigue siendo 100 % aislado (sin contexto global):
+const externalHttp = createHttpClient({ baseUrl: "https://api.externa.com" });
+```
 
 ---
 

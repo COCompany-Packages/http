@@ -1,4 +1,9 @@
-import { createHttpClient, type HttpClient } from "../client/index.js";
+import type { HttpClient } from "../client/index.js";
+import {
+    extractHttpClientOptions,
+    getHttpClient,
+    resolveAdapterHttpClient,
+} from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 
 export interface KoaLikeContext {
@@ -23,11 +28,14 @@ export interface KoaHttpAdapterOptions extends HttpClientOptions {
 export function createKoaHttpMiddleware(
     options: KoaHttpAdapterOptions = {},
 ): (ctx: KoaLikeContext, next: KoaNextFn) => Promise<void> {
-    const baseClient = options.client ?? createHttpClient(options);
+    const { hasOverrides } = extractHttpClientOptions(options);
+    const fixedBaseClient =
+        options.client || hasOverrides ? resolveAdapterHttpClient(options) : null;
     const headerName = (options.correlationHeader ?? "x-correlation-id").toLowerCase();
     const stateKey = options.stateKey ?? "http";
 
     return async (ctx, next) => {
+        const baseClient = fixedBaseClient ?? getHttpClient();
         const raw = ctx.headers[headerName];
         const incoming =
             typeof raw === "string" && raw.trim()
