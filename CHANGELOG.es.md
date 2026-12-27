@@ -6,6 +6,15 @@ Todas las publicaciones automáticas en npm y cambios de `@co-company/http` se r
 
 <!-- releases -->
 
+## [v1.2.0] - 2026-12-26
+
+- **Paquete npm:** [`@co-company/http@1.2.0`](https://www.npmjs.com/package/@co-company/http/v/1.2.0)
+- **Publicado en (UTC):** `2026-12-26T21:00:39.196580078Z`
+- **Tipo de versión:** `minor` | **Pipeline:** GitHub Actions | **Commit:** `6f1c855`
+
+### Nuevas funcionalidades
+- feat: http global object, adapters update (`6f1c855`)
+
 ## [v1.1.1] - 2026-12-24
 
 - **Paquete npm:** [`@co-company/http@1.1.1`](https://www.npmjs.com/package/@co-company/http/v/1.1.1)
