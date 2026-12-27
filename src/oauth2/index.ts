@@ -1,4 +1,6 @@
-import { isHttpError } from "../errors/index.js";
+import { setHeader } from "../client/headers.js";
+import { HttpError, isHttpError } from "../errors/index.js";
+import { toFiniteNonNegative, toFinitePositive } from "../internal/guards.js";
 import type { HttpInterceptor } from "../types/index.js";
 
 export type OAuth2ClientAuthMethod = "body" | "basic";
@@ -33,31 +35,41 @@ export interface OAuth2TokenState {
     readonly expiresAt: Temporal.Instant;
 }
 
+function encodeFormUrlComponent(value: string): string {
+    return new URLSearchParams([["v", value]]).toString().slice(2);
+}
+
 function encodeBasicAuth(clientId: string, clientSecret: string): string {
-    const raw = `${clientId}:${clientSecret}`;
-    if (typeof Buffer !== "undefined") {
-        return Buffer.from(raw, "utf8").toString("base64");
+    // RFC 6749 §2.3.1: application/x-www-form-urlencoded encode credentials before Base64
+    const raw = `${encodeFormUrlComponent(clientId)}:${encodeFormUrlComponent(clientSecret)}`;
+    const bytes = new TextEncoder().encode(raw);
+    let binary = "";
+    for (const byte of bytes) {
+        binary += String.fromCharCode(byte);
     }
-    return btoa(raw);
+    return btoa(binary);
 }
 
 /**
  * OAuth2 `client_credentials` token manager with:
  * - TC39 `Temporal.Now.instant()` expiration caching (zero legacy `Date`)
  * - Single-flight deduplication so concurrent callers share one token exchange
- * - Proactive expiry skew refresh and manual invalidation
+ * - Proactive expiry skew refresh, generation-safe invalidation, and short-TTL skew capping
  */
 export class OAuth2ClientCredentialsProvider {
     private readonly fetchFn: typeof fetch;
     private readonly expirySkewSeconds: number;
     private readonly timeoutMs: number;
     private cached: OAuth2TokenState | null = null;
+    private cachedEffectiveSkewMs = 0;
     private inFlight: Promise<OAuth2TokenState> | null = null;
+    private inFlightGeneration = -1;
+    private generation = 0;
 
     constructor(private readonly options: OAuth2ClientCredentialsOptions) {
         this.fetchFn = options.fetchImpl ?? globalThis.fetch;
-        this.expirySkewSeconds = Math.max(0, options.expirySkewSeconds ?? 30);
-        this.timeoutMs = Math.max(500, options.timeoutMs ?? 8000);
+        this.expirySkewSeconds = toFiniteNonNegative(options.expirySkewSeconds, 30);
+        this.timeoutMs = toFinitePositive(options.timeoutMs, 8000, 500);
     }
 
     getTokenState(): OAuth2TokenState | null {
@@ -65,12 +77,14 @@ export class OAuth2ClientCredentialsProvider {
     }
 
     invalidate(): void {
+        this.generation += 1;
         this.cached = null;
+        this.cachedEffectiveSkewMs = 0;
     }
 
     private isTokenUsable(state: OAuth2TokenState): boolean {
         const nowMs = Temporal.Now.instant().epochMilliseconds;
-        return state.expiresAt.epochMilliseconds - this.expirySkewSeconds * 1000 > nowMs;
+        return state.expiresAt.epochMilliseconds - this.cachedEffectiveSkewMs > nowMs;
     }
 
     async getAccessToken(forceRefresh = false): Promise<string> {
@@ -82,18 +96,26 @@ export class OAuth2ClientCredentialsProvider {
         if (!forceRefresh && this.cached && this.isTokenUsable(this.cached)) {
             return this.cached;
         }
-        if (this.inFlight) {
+        if (!forceRefresh && this.inFlight && this.inFlightGeneration === this.generation) {
             return this.inFlight;
         }
 
-        const exchange = this.fetchFreshToken().finally(() => {
-            this.inFlight = null;
+        if (forceRefresh) {
+            this.generation += 1;
+        }
+        const requestGeneration = this.generation;
+        const exchange = this.fetchFreshToken(requestGeneration).finally(() => {
+            if (this.inFlight === exchange) {
+                this.inFlight = null;
+                this.inFlightGeneration = -1;
+            }
         });
         this.inFlight = exchange;
+        this.inFlightGeneration = requestGeneration;
         return exchange;
     }
 
-    private async fetchFreshToken(): Promise<OAuth2TokenState> {
+    private async fetchFreshToken(requestGeneration: number): Promise<OAuth2TokenState> {
         const authMethod = this.options.authMethod ?? "body";
         const contentType = this.options.contentType ?? "json";
         const scope: string | undefined =
@@ -139,9 +161,16 @@ export class OAuth2ClientCredentialsProvider {
 
         const text = await response.text();
         if (!response.ok) {
-            throw new Error(
-                `OAuth2 token request failed with HTTP ${response.status}: ${text.slice(0, 300)}`,
-            );
+            throw new HttpError({
+                method: "POST",
+                url: this.options.tokenUrl,
+                correlationId: response.headers.get("x-correlation-id") ?? "",
+                attempt: 0,
+                status: response.status,
+                statusText: response.statusText,
+                headers: response.headers,
+                responseBody: text.slice(0, 1000),
+            });
         }
 
         let parsed: Record<string, unknown>;
@@ -159,6 +188,7 @@ export class OAuth2ClientCredentialsProvider {
             typeof parsed.expires_in === "number" && Number.isFinite(parsed.expires_in)
                 ? parsed.expires_in
                 : 900;
+        const safeExpiresIn = Math.max(1, expiresIn);
         const tokenType =
             typeof parsed.token_type === "string" && parsed.token_type.trim() !== ""
                 ? parsed.token_type
@@ -169,10 +199,17 @@ export class OAuth2ClientCredentialsProvider {
             tokenType,
             scope: typeof parsed.scope === "string" ? parsed.scope : scope,
             expiresAt: Temporal.Instant.fromEpochMilliseconds(
-                requestedAtMs + Math.max(1, expiresIn) * 1000,
+                requestedAtMs + safeExpiresIn * 1000,
             ),
         };
-        this.cached = state;
+        if (this.generation === requestGeneration) {
+            const effectiveSkewSeconds = Math.min(
+                this.expirySkewSeconds,
+                Math.floor(safeExpiresIn / 2),
+            );
+            this.cachedEffectiveSkewMs = effectiveSkewSeconds * 1000;
+            this.cached = state;
+        }
         return state;
     }
 }
@@ -192,16 +229,20 @@ export function createOAuth2ClientCredentialsInterceptor(
 ): HttpInterceptor {
     const retryOn401 = options.retryOn401 ?? true;
     const retriedFlag = "__coHttpOAuth2Retried";
+    const forceRefreshFlag = "__coHttpOAuth2ForceRefresh";
 
     return {
         name: "oauth2-client-credentials",
         async onRequest(ctx): Promise<void> {
-            const state = await provider.getToken(Boolean(ctx.meta[retriedFlag]));
-            ctx.headers.Authorization = `${state.tokenType} ${state.accessToken}`;
+            const shouldForceRefresh = Boolean(ctx.meta[forceRefreshFlag]);
+            delete ctx.meta[forceRefreshFlag];
+            const state = await provider.getToken(shouldForceRefresh);
+            setHeader(ctx.headers, "Authorization", `${state.tokenType} ${state.accessToken}`);
         },
         onError(error, ctx) {
             if (retryOn401 && isHttpError(error) && error.status === 401 && !ctx.meta[retriedFlag]) {
                 ctx.meta[retriedFlag] = true;
+                ctx.meta[forceRefreshFlag] = true;
                 provider.invalidate();
                 return { retry: true };
             }

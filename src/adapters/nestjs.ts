@@ -1,10 +1,11 @@
 import type { HttpClient } from "../client/index.js";
-import { resolveAdapterHttpClient } from "../client/default.js";
+import { isHttpClientConfigured } from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
 import {
     createExpressHttpMiddleware,
     type ExpressHttpAdapterOptions,
 } from "./express.js";
+import { createLazyClientResolver, createLazyHttpClientProxy } from "./shared.js";
 
 /**
  * NestJS DI injection token for `@co-company/http`.
@@ -30,13 +31,21 @@ export interface NestHttpModuleOptions extends HttpClientOptions {
     readonly isGlobal?: boolean;
 }
 
+function resolveNestClient(options: NestHttpModuleOptions): HttpClient {
+    const resolveClient = createLazyClientResolver(options);
+    if (options.client || isHttpClientConfigured()) {
+        return resolveClient();
+    }
+    return createLazyHttpClientProxy(resolveClient);
+}
+
 /**
  * Dynamic NestJS module helper compatible with `@nestjs/common` (`>=10 <12`)
  * without requiring `@nestjs/common` as a runtime dependency.
  */
 export class CoHttpNestModule {
     static forRoot(options: NestHttpModuleOptions = {}): NestDynamicModuleLike {
-        const client = resolveAdapterHttpClient(options);
+        const client = resolveNestClient(options);
         return {
             module: CoHttpNestModule,
             global: options.isGlobal ?? true,
@@ -54,7 +63,7 @@ export function createNestHttpProvider(
 ): NestValueProvider<HttpClient> {
     return {
         provide: CO_HTTP_CLIENT_TOKEN,
-        useValue: resolveAdapterHttpClient(options),
+        useValue: resolveNestClient(options),
     };
 }
 

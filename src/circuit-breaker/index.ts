@@ -1,3 +1,4 @@
+import { testRegexSafely, toFinitePositive } from "../internal/guards.js";
 import type { HttpLogger, HttpMethod } from "../types/index.js";
 
 export type CircuitBreakerState = "closed" | "open" | "half-open";
@@ -59,6 +60,7 @@ interface ResolvedRule {
 
 interface Bucket {
     state: CircuitBreakerState;
+    generation: number;
     failureTimestampsMs: number[];
     openedAtMs: number | null;
     halfOpenSuccesses: number;
@@ -95,13 +97,14 @@ export class CircuitBreaker {
         readonly status?: number | undefined;
         readonly error?: unknown;
     }) => boolean;
+    private nextGeneration = 1;
 
     constructor(private readonly options: CircuitBreakerOptions = {}) {
         this.defaults = {
-            failureThreshold: Math.max(1, options.failureThreshold ?? 5),
-            windowMs: Math.max(100, options.windowMs ?? 30_000),
-            cooldownMs: Math.max(100, options.cooldownMs ?? 15_000),
-            halfOpenMaxProbes: Math.max(1, options.halfOpenMaxProbes ?? 2),
+            failureThreshold: Math.floor(toFinitePositive(options.failureThreshold, 5, 1)),
+            windowMs: toFinitePositive(options.windowMs, 30_000, 100),
+            cooldownMs: toFinitePositive(options.cooldownMs, 15_000, 100),
+            halfOpenMaxProbes: Math.floor(toFinitePositive(options.halfOpenMaxProbes, 2, 1)),
         };
         this.clock = options.clock ?? (() => Temporal.Now.instant());
         this.isFailureFn = options.isFailure ?? defaultIsFailure;
@@ -124,7 +127,8 @@ export class CircuitBreaker {
                 const matched =
                     typeof routeCfg.pattern === "string"
                         ? pathname.startsWith(routeCfg.pattern) || url.includes(routeCfg.pattern)
-                        : routeCfg.pattern.test(pathname) || routeCfg.pattern.test(url);
+                        : testRegexSafely(routeCfg.pattern, pathname) ||
+                          testRegexSafely(routeCfg.pattern, url);
                 if (matched) {
                     matchedRoute = routeCfg;
                     break;
@@ -134,27 +138,29 @@ export class CircuitBreaker {
 
         const hostOverride = this.options.perHost?.[host];
         const merged: ResolvedRule = {
-            failureThreshold: Math.max(
-                1,
-                matchedRoute?.rule.failureThreshold ??
-                    hostOverride?.failureThreshold ??
+            failureThreshold: Math.floor(
+                toFinitePositive(
+                    matchedRoute?.rule.failureThreshold ?? hostOverride?.failureThreshold,
                     this.defaults.failureThreshold,
+                    1,
+                ),
             ),
-            windowMs: Math.max(
+            windowMs: toFinitePositive(
+                matchedRoute?.rule.windowMs ?? hostOverride?.windowMs,
+                this.defaults.windowMs,
                 100,
-                matchedRoute?.rule.windowMs ?? hostOverride?.windowMs ?? this.defaults.windowMs,
             ),
-            cooldownMs: Math.max(
+            cooldownMs: toFinitePositive(
+                matchedRoute?.rule.cooldownMs ?? hostOverride?.cooldownMs,
+                this.defaults.cooldownMs,
                 100,
-                matchedRoute?.rule.cooldownMs ??
-                    hostOverride?.cooldownMs ??
-                    this.defaults.cooldownMs,
             ),
-            halfOpenMaxProbes: Math.max(
-                1,
-                matchedRoute?.rule.halfOpenMaxProbes ??
-                    hostOverride?.halfOpenMaxProbes ??
+            halfOpenMaxProbes: Math.floor(
+                toFinitePositive(
+                    matchedRoute?.rule.halfOpenMaxProbes ?? hostOverride?.halfOpenMaxProbes,
                     this.defaults.halfOpenMaxProbes,
+                    1,
+                ),
             ),
         };
 
@@ -172,6 +178,7 @@ export class CircuitBreaker {
         if (!bucket) {
             bucket = {
                 state: "closed",
+                generation: this.nextGeneration++,
                 failureTimestampsMs: [],
                 openedAtMs: null,
                 halfOpenSuccesses: 0,
@@ -212,11 +219,14 @@ export class CircuitBreaker {
 
     /**
      * Checks whether a request to `(url, method)` is allowed to execute.
+     * Returns a monotonic `generation` token to pass to `recordOutcome` / `releaseProbe`.
      */
     beforeRequest(
         url: string,
         method: HttpMethod,
-    ): { readonly allowed: true; readonly key: string } | { readonly allowed: false; readonly key: string; readonly retryAfterMs: number } {
+    ):
+        | { readonly allowed: true; readonly key: string; readonly generation: number }
+        | { readonly allowed: false; readonly key: string; readonly retryAfterMs: number } {
         const { key, rule } = this.resolveTarget(url, method);
         const bucket = this.getOrCreateBucket(key);
         const now = this.clock();
@@ -227,6 +237,7 @@ export class CircuitBreaker {
             if (elapsed >= rule.cooldownMs) {
                 const previousState = bucket.state;
                 bucket.state = "half-open";
+                bucket.generation = this.nextGeneration++;
                 bucket.halfOpenSuccesses = 0;
                 bucket.halfOpenInFlight = 1;
                 this.emit({
@@ -237,7 +248,7 @@ export class CircuitBreaker {
                     failureCount: bucket.failureTimestampsMs.length,
                     timestamp: now,
                 });
-                return { allowed: true, key };
+                return { allowed: true, key, generation: bucket.generation };
             }
             const retryAfterMs = Math.max(0, rule.cooldownMs - elapsed);
             this.emit({
@@ -264,23 +275,47 @@ export class CircuitBreaker {
                 return { allowed: false, key, retryAfterMs: rule.cooldownMs };
             }
             bucket.halfOpenInFlight += 1;
-            return { allowed: true, key };
+            return { allowed: true, key, generation: bucket.generation };
         }
 
         this.pruneWindow(bucket, nowMs, rule.windowMs);
-        return { allowed: true, key };
+        return { allowed: true, key, generation: bucket.generation };
+    }
+
+    /**
+     * Releases an in-flight `half-open` probe slot when a request is aborted or
+     * does not produce a circuit outcome (prevents `halfOpenInFlight` deadlocks).
+     */
+    releaseProbe(url: string, method: HttpMethod, generation?: number): void {
+        const { key } = this.resolveTarget(url, method);
+        const bucket = this.buckets.get(key);
+        if (!bucket) {
+            return;
+        }
+        if (generation !== undefined && bucket.generation !== generation) {
+            return;
+        }
+        if (bucket.state === "half-open" && bucket.halfOpenInFlight > 0) {
+            bucket.halfOpenInFlight -= 1;
+        }
     }
 
     /**
      * Records an attempt outcome (either HTTP status or thrown error).
+     * When `generation` is supplied, stale outcomes from an earlier state generation are ignored.
      */
     recordOutcome(
         url: string,
         method: HttpMethod,
         outcome: { readonly status?: number | undefined; readonly error?: unknown },
+        generation?: number,
     ): void {
         const { key, rule } = this.resolveTarget(url, method);
-        const bucket = this.getOrCreateBucket(key);
+        const existing = this.buckets.get(key);
+        if (generation !== undefined && (!existing || existing.generation !== generation)) {
+            return;
+        }
+        const bucket = existing ?? this.getOrCreateBucket(key);
         const now = this.clock();
         const nowMs = now.epochMilliseconds;
 
@@ -302,6 +337,7 @@ export class CircuitBreaker {
                 if (bucket.halfOpenSuccesses >= rule.halfOpenMaxProbes) {
                     const previousState = bucket.state;
                     bucket.state = "closed";
+                    bucket.generation = this.nextGeneration++;
                     bucket.failureTimestampsMs = [];
                     bucket.openedAtMs = null;
                     bucket.halfOpenSuccesses = 0;
@@ -319,6 +355,11 @@ export class CircuitBreaker {
             return;
         }
 
+        // Ignore failures when already open so openedAtMs is never reset by late failures.
+        if (bucket.state === "open") {
+            return;
+        }
+
         // Failure recorded
         this.pruneWindow(bucket, nowMs, rule.windowMs);
         bucket.failureTimestampsMs.push(nowMs);
@@ -333,28 +374,37 @@ export class CircuitBreaker {
         if (bucket.state === "half-open" || bucket.failureTimestampsMs.length >= rule.failureThreshold) {
             const previousState = bucket.state;
             bucket.state = "open";
+            bucket.generation = this.nextGeneration++;
             bucket.openedAtMs = nowMs;
             bucket.halfOpenSuccesses = 0;
             bucket.halfOpenInFlight = 0;
-            if (previousState !== "open") {
-                this.emit({
-                    type: "state_change",
-                    key,
-                    previousState,
-                    state: "open",
-                    failureCount: bucket.failureTimestampsMs.length,
-                    retryAfterMs: rule.cooldownMs,
-                    timestamp: now,
-                });
-            }
+            this.emit({
+                type: "state_change",
+                key,
+                previousState,
+                state: "open",
+                failureCount: bucket.failureTimestampsMs.length,
+                retryAfterMs: rule.cooldownMs,
+                timestamp: now,
+            });
         }
     }
 
     getSnapshot(url: string, method: HttpMethod = "GET"): CircuitBreakerSnapshot {
         const { key, rule } = this.resolveTarget(url, method);
-        const bucket = this.getOrCreateBucket(key);
+        const bucket = this.buckets.get(key);
+        if (!bucket) {
+            return {
+                key,
+                state: "closed",
+                failureCount: 0,
+                openedAtMs: null,
+                retryAfterMs: 0,
+            };
+        }
         const nowMs = this.clock().epochMilliseconds;
-        this.pruneWindow(bucket, nowMs, rule.windowMs);
+        const cutoff = nowMs - rule.windowMs;
+        const failureCount = bucket.failureTimestampsMs.filter((ts) => ts >= cutoff).length;
         const retryAfterMs =
             bucket.state === "open" && bucket.openedAtMs !== null
                 ? Math.max(0, rule.cooldownMs - (nowMs - bucket.openedAtMs))
@@ -362,7 +412,7 @@ export class CircuitBreaker {
         return {
             key,
             state: bucket.state,
-            failureCount: bucket.failureTimestampsMs.length,
+            failureCount,
             openedAtMs: bucket.openedAtMs,
             retryAfterMs,
         };

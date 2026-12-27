@@ -1,10 +1,12 @@
 import type { HttpClient } from "../client/index.js";
-import {
-    extractHttpClientOptions,
-    getHttpClient,
-    resolveAdapterHttpClient,
-} from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
+import {
+    createLazyClientResolver,
+    createScopedRequestClient,
+    resolveCorrelationHeaderName,
+    resolveCorrelationId,
+    type AdapterCorrelationOptions,
+} from "./shared.js";
 
 export interface HonoLikeContext {
     req: {
@@ -16,42 +18,32 @@ export interface HonoLikeContext {
 
 export type HonoNextFn = () => Promise<void>;
 
-export interface HonoHttpAdapterOptions extends HttpClientOptions {
+export interface HonoHttpAdapterOptions
+    extends HttpClientOptions,
+        AdapterCorrelationOptions {
     readonly client?: HttpClient;
-    readonly correlationHeader?: string;
     /** Context key under which the scoped `HttpClient` is stored (default: `"http"`). */
     readonly contextKey?: string;
 }
 
 /**
- * Hono middleware that propagates `X-Correlation-Id` and stores a request-scoped
- * `HttpClient` in `c.get("http")`.
+ * Hono middleware that propagates the configured correlation header (default `X-Correlation-Id`)
+ * and stores a request-scoped `HttpClient` in `c.get("http")`.
  */
 export function createHonoHttpMiddleware(
     options: HonoHttpAdapterOptions = {},
 ): (c: HonoLikeContext, next: HonoNextFn) => Promise<void> {
-    const { hasOverrides } = extractHttpClientOptions(options);
-    const fixedBaseClient =
-        options.client || hasOverrides ? resolveAdapterHttpClient(options) : null;
-    const headerName = options.correlationHeader ?? "x-correlation-id";
+    const resolveBaseClient = createLazyClientResolver(options);
+    const headerName = resolveCorrelationHeaderName(options.correlationHeader);
+    const validateUuid = options.validateUuid ?? false;
     const contextKey = options.contextKey ?? "http";
 
     return async (c, next) => {
-        const baseClient = fixedBaseClient ?? getHttpClient();
-        const correlationId =
-            c.req.header(headerName)?.trim() ||
-            (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-                ? crypto.randomUUID()
-                : `req-${Temporal.Now.instant().epochNanoseconds.toString(36)}`);
-        c.header("X-Correlation-Id", correlationId);
+        const baseClient = resolveBaseClient();
+        const correlationId = resolveCorrelationId(c.req.header(headerName), validateUuid);
+        c.header(headerName, correlationId);
         c.set("correlationId", correlationId);
-        c.set(
-            contextKey,
-            baseClient.extend({
-                generateCorrelationId: () => correlationId,
-                circuitBreaker: baseClient.getCircuitBreaker() ?? undefined,
-            }),
-        );
+        c.set(contextKey, createScopedRequestClient(baseClient, correlationId, headerName));
         await next();
     };
 }

@@ -29,7 +29,7 @@ export interface RetryPolicyOptions {
     readonly baseDelayMs?: number | undefined;
     /** Maximum backoff cap in milliseconds (default: 5000). */
     readonly maxDelayMs?: number | undefined;
-    /** Apply full jitter to backoff delays to avoid thundering herds (default: true). */
+    /** Apply equal jitter (50%–100% of the backoff delay) to avoid thundering herds (default: true). */
     readonly jitter?: boolean | undefined;
     /** HTTP status codes eligible for retry (default: [408, 425, 429, 500, 502, 503, 504]). */
     readonly retryableStatusCodes?: readonly number[] | undefined;

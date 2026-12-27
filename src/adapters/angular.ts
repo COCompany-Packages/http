@@ -3,8 +3,9 @@
  * (zero `node:*` imports, browser & SSR compatible).
  */
 import type { HttpClient } from "../client/index.js";
-import { resolveAdapterHttpClient } from "../client/default.js";
+import { isHttpClientConfigured } from "../client/default.js";
 import type { HttpClientOptions } from "../types/index.js";
+import { createLazyClientResolver, createLazyHttpClientProxy } from "./shared.js";
 
 /**
  * Injection token key for registering `@co-company/http` in Angular DI (`>=22.0.0 <24.0.0`).
@@ -23,9 +24,14 @@ export interface AngularHttpProviderOptions extends HttpClientOptions {
 
 /**
  * Creates a browser/SSR-compatible `HttpClient` for Angular >= 22 applications.
+ * Lazily resolves against the global client when called before `configureHttpClient()`.
  */
 export function createAngularHttpClient(options: AngularHttpProviderOptions = {}): HttpClient {
-    return resolveAdapterHttpClient(options);
+    const resolveClient = createLazyClientResolver(options);
+    if (options.client || isHttpClientConfigured()) {
+        return resolveClient();
+    }
+    return createLazyHttpClientProxy(resolveClient);
 }
 
 /**

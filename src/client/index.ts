@@ -14,6 +14,7 @@ import {
     matchesInterceptor,
     type CustomInterceptorOptions,
 } from "../interceptors/index.js";
+import { generateCorrelationId, toFinitePositive } from "../internal/guards.js";
 import {
     computeBackoffDelayMs,
     normalizeRetryPolicy,
@@ -32,18 +33,20 @@ import type {
     HttpResponseType,
     QueryParams,
 } from "../types/index.js";
+import {
+    deleteHeader,
+    hasHeader,
+    mergeHeadersCaseInsensitive,
+    setHeader,
+} from "./headers.js";
 
-function defaultCorrelationId(): string {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-        return crypto.randomUUID();
-    }
-    const ts = Temporal.Now.instant().epochNanoseconds.toString(36);
-    const rand = Math.random().toString(36).slice(2, 12);
-    return `req-${ts}-${rand}`;
-}
+const RELATIVE_URL_BASE = "http://__co_http_relative__.invalid";
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     if (ms <= 0) {
+        if (signal?.aborted) {
+            return Promise.reject(signal.reason ?? new Error("Aborted"));
+        }
         return Promise.resolve();
     }
     return new Promise((resolve, reject) => {
@@ -80,6 +83,10 @@ function isPlainBodyObject(value: unknown): boolean {
     return true;
 }
 
+function isReplayableBody(body: unknown): boolean {
+    return !(typeof ReadableStream !== "undefined" && body instanceof ReadableStream);
+}
+
 function buildUrl(baseUrl: string | undefined, path: string, query?: QueryParams): string {
     let target: string;
     if (/^https?:\/\//i.test(path)) {
@@ -96,7 +103,8 @@ function buildUrl(baseUrl: string | undefined, path: string, query?: QueryParams
         return target;
     }
 
-    const url = new URL(target);
+    const isAbsolute = /^https?:\/\//i.test(target);
+    const url = isAbsolute ? new URL(target) : new URL(target, RELATIVE_URL_BASE);
     for (const [key, value] of Object.entries(query)) {
         if (value === undefined || value === null) {
             continue;
@@ -109,17 +117,35 @@ function buildUrl(baseUrl: string | undefined, path: string, query?: QueryParams
             url.searchParams.set(key, String(value));
         }
     }
-    return url.toString();
+
+    if (isAbsolute) {
+        return url.toString();
+    }
+
+    if (target.startsWith("?") || target.startsWith("#")) {
+        return `${url.search}${url.hash}`;
+    }
+    const pathPart =
+        !target.startsWith("/") && url.pathname.startsWith("/")
+            ? url.pathname.slice(1)
+            : url.pathname;
+    return `${pathPart}${url.search}${url.hash}`;
 }
 
 async function parseResponseBody(
     response: Response,
     responseType: HttpResponseType,
+    method: HttpMethod,
 ): Promise<unknown> {
     if (responseType === "raw") {
         return response;
     }
-    if (response.status === 204 || response.status === 205) {
+    if (
+        method === "HEAD" ||
+        response.status === 204 ||
+        response.status === 205 ||
+        response.status === 304
+    ) {
         return undefined;
     }
     if (responseType === "arrayBuffer") {
@@ -159,11 +185,15 @@ function createCombinedSignal(
     };
 }
 
+type ErrorInterceptorOutcome<T> =
+    | { readonly fallbackResponse: HttpResponse<T> }
+    | { readonly error: unknown; readonly retry: boolean };
+
 /**
  * Production-grade, zero-dependency, Temporal-native HTTP client built on the Fetch standard.
  *
  * Features:
- * - Idempotency-aware exponential backoff retries with jitter & `Retry-After` support
+ * - Idempotency-aware exponential backoff retries with equal jitter & `Retry-After` support
  * - Composable request, response, and error interceptors (including OAuth2 `401` retry)
  * - Automatic `X-Correlation-Id` propagation & `Idempotency-Key` support
  * - Structured error hierarchy (`HttpError`, `HttpTimeoutError`, `HttpAbortError`, `HttpNetworkError`)
@@ -173,21 +203,25 @@ export class HttpClient {
     private readonly options: HttpClientOptions;
     private readonly timeoutMs: number;
     private readonly correlationIdHeader: string;
-    private readonly generateCorrelationId: () => string;
+    private readonly generateCorrelationIdFn: () => string;
     private readonly fetchFn: typeof fetch;
     private readonly interceptors: HttpInterceptor[];
+    private readonly autoLoggingInterceptor: HttpInterceptor | null;
     private readonly circuitBreaker: CircuitBreaker | null;
 
     constructor(options: HttpClientOptions = {}) {
         this.options = options;
-        this.timeoutMs = Math.max(1, options.timeoutMs ?? 10_000);
+        this.timeoutMs = toFinitePositive(options.timeoutMs, 10_000, 1);
         this.correlationIdHeader = options.correlationIdHeader ?? "X-Correlation-Id";
-        this.generateCorrelationId = options.generateCorrelationId ?? defaultCorrelationId;
+        this.generateCorrelationIdFn = options.generateCorrelationId ?? generateCorrelationId;
         this.fetchFn = options.fetchImpl ?? globalThis.fetch;
 
         const baseInterceptors = [...(options.interceptors ?? [])];
         if (options.logger) {
-            baseInterceptors.push(createLoggingInterceptor(options.logger));
+            this.autoLoggingInterceptor = createLoggingInterceptor(options.logger);
+            baseInterceptors.push(this.autoLoggingInterceptor);
+        } else {
+            this.autoLoggingInterceptor = null;
         }
         this.interceptors = baseInterceptors;
 
@@ -268,20 +302,29 @@ export class HttpClient {
     }
 
     /**
-     * Creates a new `HttpClient` inheriting base configuration and active interceptors.
+     * Creates a new `HttpClient` inheriting base configuration, circuit breaker, and active interceptors.
      */
     extend(overrides: HttpClientOptions): HttpClient {
-        const inheritedInterceptors = this.options.logger
-            ? this.interceptors.filter((i) => i.name !== "logging")
+        const inheritedInterceptors = this.autoLoggingInterceptor
+            ? this.interceptors.filter((i) => i !== this.autoLoggingInterceptor)
             : [...this.interceptors];
+
+        const hasExplicitLogger = Object.prototype.hasOwnProperty.call(overrides, "logger");
+        const effectiveLogger = hasExplicitLogger ? overrides.logger : this.options.logger;
+        const effectiveCircuitBreaker =
+            overrides.circuitBreaker !== undefined
+                ? overrides.circuitBreaker
+                : (this.circuitBreaker ?? undefined);
 
         return new HttpClient({
             ...this.options,
             ...overrides,
-            defaultHeaders: {
-                ...(this.options.defaultHeaders ?? {}),
-                ...(overrides.defaultHeaders ?? {}),
-            },
+            logger: effectiveLogger,
+            circuitBreaker: effectiveCircuitBreaker,
+            defaultHeaders: mergeHeadersCaseInsensitive(
+                this.options.defaultHeaders,
+                overrides.defaultHeaders,
+            ),
             interceptors: [
                 ...inheritedInterceptors,
                 ...(overrides.interceptors ?? []),
@@ -289,13 +332,68 @@ export class HttpClient {
         });
     }
 
+    private async runErrorInterceptors<T>(
+        initialError: unknown,
+        ctx: HttpRequestContext,
+        allowRetry: boolean,
+    ): Promise<ErrorInterceptorOutcome<T>> {
+        let activeError = initialError;
+        let shouldRetry = false;
+        const snapshot = [...this.interceptors];
+
+        for (const interceptor of snapshot) {
+            if (interceptor.onError && matchesInterceptor(interceptor, ctx)) {
+                const decision = await interceptor.onError(activeError, ctx);
+                if (!decision) {
+                    continue;
+                }
+                if (decision.fallbackResponse !== undefined) {
+                    return { fallbackResponse: decision.fallbackResponse as HttpResponse<T> };
+                }
+                if (decision.replaceError !== undefined) {
+                    activeError = decision.replaceError;
+                }
+                if (decision.retry && allowRetry) {
+                    shouldRetry = true;
+                }
+            }
+        }
+
+        return { error: activeError, retry: shouldRetry };
+    }
+
+    private async sleepForBackoff<T>(
+        delayMs: number,
+        signal: AbortSignal | undefined,
+        ctx: HttpRequestContext,
+        attempt: number,
+    ): Promise<HttpResponse<T> | undefined> {
+        try {
+            await sleep(delayMs, signal);
+            return undefined;
+        } catch (sleepErr) {
+            const abortErr = new HttpAbortError({
+                method: ctx.method,
+                url: ctx.url,
+                correlationId: ctx.correlationId,
+                attempt,
+                cause: sleepErr,
+            });
+            const outcome = await this.runErrorInterceptors<T>(abortErr, ctx, false);
+            if ("fallbackResponse" in outcome) {
+                return outcome.fallbackResponse;
+            }
+            throw outcome.error;
+        }
+    }
+
     async requestWithMeta<T = unknown>(
         req: HttpRequestOptions<T>,
     ): Promise<HttpResponse<T>> {
         const method: HttpMethod = req.method ?? "GET";
-        const timeoutMs = Math.max(1, req.timeoutMs ?? this.timeoutMs);
+        const timeoutMs = toFinitePositive(req.timeoutMs, this.timeoutMs, 1);
         const responseType: HttpResponseType = req.responseType ?? "json";
-        const correlationId = req.correlationId ?? this.generateCorrelationId();
+        const correlationId = req.correlationId ?? this.generateCorrelationIdFn();
         const policy = normalizeRetryPolicy(
             req.retry !== undefined ? req.retry : this.options.retry,
         );
@@ -307,18 +405,28 @@ export class HttpClient {
 
         while (true) {
             const url = buildUrl(this.options.baseUrl, req.path, req.query);
-            const headers: Record<string, string> = {
-                ...(responseType === "json" ? { Accept: "application/json" } : {}),
-                [this.correlationIdHeader]: correlationId,
-                ...(this.options.defaultHeaders ?? {}),
-            };
+            const headers: Record<string, string> = {};
+            if (responseType === "json") {
+                setHeader(headers, "Accept", "application/json");
+            }
+            if (this.options.defaultHeaders) {
+                for (const [k, v] of Object.entries(this.options.defaultHeaders)) {
+                    if (v !== undefined) {
+                        setHeader(headers, k, v);
+                    }
+                }
+            }
+            // Apply correlation ID after defaultHeaders so it always takes precedence over defaults.
+            setHeader(headers, this.correlationIdHeader, correlationId);
             if (req.idempotencyKey) {
-                headers["Idempotency-Key"] = req.idempotencyKey;
+                setHeader(headers, "Idempotency-Key", req.idempotencyKey);
             }
             if (req.headers) {
                 for (const [k, v] of Object.entries(req.headers)) {
-                    if (v !== undefined) {
-                        headers[k] = v;
+                    if (v === undefined) {
+                        deleteHeader(headers, k);
+                    } else {
+                        setHeader(headers, k, v);
                     }
                 }
             }
@@ -336,7 +444,7 @@ export class HttpClient {
                 meta,
             };
 
-            for (const interceptor of this.interceptors) {
+            for (const interceptor of [...this.interceptors]) {
                 if (interceptor.onRequest && matchesInterceptor(interceptor, ctx)) {
                     await interceptor.onRequest(ctx);
                 }
@@ -345,8 +453,8 @@ export class HttpClient {
             let serializedBody: BodyInit | undefined;
             if (ctx.body !== undefined && method !== "GET" && method !== "HEAD") {
                 if (isPlainBodyObject(ctx.body)) {
-                    if (!Object.keys(ctx.headers).some((k) => k.toLowerCase() === "content-type")) {
-                        ctx.headers["Content-Type"] = "application/json";
+                    if (!hasHeader(ctx.headers, "content-type")) {
+                        setHeader(ctx.headers, "Content-Type", "application/json");
                     }
                     serializedBody = JSON.stringify(ctx.body);
                 } else {
@@ -354,8 +462,11 @@ export class HttpClient {
                 }
             }
 
-            const { signal, isTimeout } = createCombinedSignal(timeoutMs, req.signal);
+            const canReplayBody =
+                isReplayableBody(ctx.body) && isReplayableBody(serializedBody);
 
+            // Check circuit breaker before allocating timeout timers/signals.
+            let circuitGeneration: number | undefined;
             if (this.circuitBreaker) {
                 const decision = this.circuitBreaker.beforeRequest(ctx.url, ctx.method);
                 if (!decision.allowed) {
@@ -367,29 +478,123 @@ export class HttpClient {
                         circuitKey: decision.key,
                         retryAfterMs: decision.retryAfterMs,
                     });
-                    for (const interceptor of this.interceptors) {
-                        if (interceptor.onError && matchesInterceptor(interceptor, ctx)) {
-                            await interceptor.onError(openErr, ctx);
-                        }
+                    const outcome = await this.runErrorInterceptors<T>(openErr, ctx, false);
+                    if ("fallbackResponse" in outcome) {
+                        return outcome.fallbackResponse;
                     }
-                    throw openErr;
+                    throw outcome.error;
                 }
+                circuitGeneration = decision.generation;
             }
 
+            const { signal, isTimeout } = createCombinedSignal(timeoutMs, req.signal);
+            let rawResponse: Response;
+
             try {
-                const rawResponse = await this.fetchFn(ctx.url, {
+                rawResponse = await this.fetchFn(ctx.url, {
                     method: ctx.method,
                     headers: ctx.headers,
                     ...(serializedBody !== undefined ? { body: serializedBody } : {}),
                     signal,
                 });
+            } catch (err) {
+                let normalizedError: unknown;
+                if (req.signal?.aborted) {
+                    normalizedError = new HttpAbortError({
+                        method: ctx.method,
+                        url: ctx.url,
+                        correlationId,
+                        attempt,
+                        cause: err,
+                    });
+                    this.circuitBreaker?.releaseProbe(ctx.url, ctx.method, circuitGeneration);
+                } else if (
+                    isTimeout() ||
+                    (err instanceof DOMException && err.name === "TimeoutError")
+                ) {
+                    normalizedError = new HttpTimeoutError({
+                        method: ctx.method,
+                        url: ctx.url,
+                        correlationId,
+                        attempt,
+                        timeoutMs,
+                        cause: err,
+                    });
+                    this.circuitBreaker?.recordOutcome(
+                        ctx.url,
+                        ctx.method,
+                        { error: normalizedError },
+                        circuitGeneration,
+                    );
+                } else {
+                    normalizedError = new HttpNetworkError({
+                        method: ctx.method,
+                        url: ctx.url,
+                        correlationId,
+                        attempt,
+                        cause: err,
+                    });
+                    this.circuitBreaker?.recordOutcome(
+                        ctx.url,
+                        ctx.method,
+                        { error: normalizedError },
+                        circuitGeneration,
+                    );
+                }
 
-                this.circuitBreaker?.recordOutcome(ctx.url, ctx.method, {
-                    status: rawResponse.status,
-                });
+                // Network/timeout retry path (never retry user-aborted or non-replayable bodies)
+                if (
+                    !(normalizedError instanceof HttpAbortError) &&
+                    canReplayBody &&
+                    shouldRetryAttempt({
+                        policy,
+                        method: ctx.method,
+                        attempt,
+                        idempotencyKey: ctx.idempotencyKey,
+                        error: normalizedError,
+                        userAborted: req.signal?.aborted,
+                    })
+                ) {
+                    const delayMs = computeBackoffDelayMs(attempt, policy);
+                    attempt += 1;
+                    const fallback = await this.sleepForBackoff<T>(
+                        delayMs,
+                        req.signal,
+                        ctx,
+                        attempt,
+                    );
+                    if (fallback !== undefined) {
+                        return fallback;
+                    }
+                    continue;
+                }
+
+                const outcome = await this.runErrorInterceptors<T>(
+                    normalizedError,
+                    ctx,
+                    canReplayBody,
+                );
+                if ("fallbackResponse" in outcome) {
+                    return outcome.fallbackResponse;
+                }
+                if (outcome.retry && interceptorRetriesUsed < 1 && canReplayBody) {
+                    interceptorRetriesUsed += 1;
+                    attempt += 1;
+                    continue;
+                }
+                throw outcome.error;
+            }
+
+            if (!rawResponse.ok) {
+                this.circuitBreaker?.recordOutcome(
+                    ctx.url,
+                    ctx.method,
+                    { status: rawResponse.status },
+                    circuitGeneration,
+                );
 
                 if (
-                    !rawResponse.ok &&
+                    canReplayBody &&
                     shouldRetryAttempt({
                         policy,
                         method: ctx.method,
@@ -406,135 +611,136 @@ export class HttpClient {
                         retryAfter !== null
                             ? Math.min(policy.maxDelayMs, retryAfter)
                             : computeBackoffDelayMs(attempt, policy);
+                    await rawResponse.body?.cancel().catch(() => {});
                     attempt += 1;
-                    await sleep(delayMs, req.signal);
+                    const fallback = await this.sleepForBackoff<T>(
+                        delayMs,
+                        req.signal,
+                        ctx,
+                        attempt,
+                    );
+                    if (fallback !== undefined) {
+                        return fallback;
+                    }
                     continue;
                 }
 
-                const parsedBody = await parseResponseBody(rawResponse, responseType);
-
-                if (!rawResponse.ok) {
-                    throw new HttpError({
-                        method: ctx.method,
-                        url: ctx.url,
-                        correlationId,
-                        attempt,
-                        status: rawResponse.status,
-                        statusText: rawResponse.statusText,
-                        headers: rawResponse.headers,
-                        responseBody: parsedBody,
-                    });
+                let parsedErrorBody: unknown;
+                let bodyReadError: unknown;
+                try {
+                    parsedErrorBody = await parseResponseBody(
+                        rawResponse,
+                        responseType,
+                        ctx.method,
+                    );
+                } catch (err) {
+                    bodyReadError = err;
                 }
 
-                const finalData = req.parse ? req.parse(parsedBody) : (parsedBody as T);
-                let result: HttpResponse<T> = {
+                const httpErr = new HttpError({
+                    method: ctx.method,
+                    url: ctx.url,
+                    correlationId,
+                    attempt,
                     status: rawResponse.status,
                     statusText: rawResponse.statusText,
-                    ok: rawResponse.ok,
-                    url: rawResponse.url || ctx.url,
                     headers: rawResponse.headers,
-                    data: finalData,
-                    correlationId,
-                    durationMs:
-                        Temporal.Now.instant().epochMilliseconds - overallStart.epochMilliseconds,
-                    attempts: attempt + 1,
-                };
+                    responseBody: parsedErrorBody,
+                    ...(bodyReadError !== undefined ? { cause: bodyReadError } : {}),
+                });
 
-                for (const interceptor of this.interceptors) {
-                    if (interceptor.onResponse && matchesInterceptor(interceptor, ctx)) {
-                        const modified = await interceptor.onResponse(result, ctx);
-                        if (modified !== undefined) {
-                            result = modified;
-                        }
-                    }
+                const outcome = await this.runErrorInterceptors<T>(
+                    httpErr,
+                    ctx,
+                    canReplayBody,
+                );
+                if ("fallbackResponse" in outcome) {
+                    return outcome.fallbackResponse;
                 }
-
-                return result;
-            } catch (err) {
-                let normalizedError: unknown = err;
-                if (!(err instanceof HttpError) && !(err instanceof CircuitBreakerOpenError)) {
-                    if (req.signal?.aborted) {
-                        normalizedError = new HttpAbortError({
-                            method: ctx.method,
-                            url: ctx.url,
-                            correlationId,
-                            attempt,
-                            cause: err,
-                        });
-                    } else if (
-                        isTimeout() ||
-                        (err instanceof DOMException && err.name === "TimeoutError")
-                    ) {
-                        normalizedError = new HttpTimeoutError({
-                            method: ctx.method,
-                            url: ctx.url,
-                            correlationId,
-                            attempt,
-                            timeoutMs,
-                            cause: err,
-                        });
-                    } else {
-                        normalizedError = new HttpNetworkError({
-                            method: ctx.method,
-                            url: ctx.url,
-                            correlationId,
-                            attempt,
-                            cause: err,
-                        });
-                    }
-                    if (!(normalizedError instanceof HttpAbortError)) {
-                        this.circuitBreaker?.recordOutcome(ctx.url, ctx.method, {
-                            error: normalizedError,
-                        });
-                    }
-                }
-
-                // Network/timeout retry path (never retry user-aborted or non-retryable HTTP errors here)
-                if (
-                    !(normalizedError instanceof HttpError) &&
-                    !(normalizedError instanceof HttpAbortError) &&
-                    shouldRetryAttempt({
-                        policy,
-                        method: ctx.method,
-                        attempt,
-                        idempotencyKey: ctx.idempotencyKey,
-                        error: normalizedError,
-                        userAborted: req.signal?.aborted,
-                    })
-                ) {
-                    const delayMs = computeBackoffDelayMs(attempt, policy);
-                    attempt += 1;
-                    await sleep(delayMs, req.signal);
-                    continue;
-                }
-
-                let shouldInterceptorRetry = false;
-                for (const interceptor of this.interceptors) {
-                    if (interceptor.onError && matchesInterceptor(interceptor, ctx)) {
-                        const decision = await interceptor.onError(normalizedError, ctx);
-                        if (!decision) {
-                            continue;
-                        }
-                        if (decision.fallbackResponse !== undefined) {
-                            return decision.fallbackResponse as HttpResponse<T>;
-                        }
-                        if (decision.replaceError !== undefined) {
-                            normalizedError = decision.replaceError;
-                        }
-                        if (decision.retry) {
-                            shouldInterceptorRetry = true;
-                        }
-                    }
-                }
-
-                if (shouldInterceptorRetry && interceptorRetriesUsed < 1) {
+                if (outcome.retry && interceptorRetriesUsed < 1 && canReplayBody) {
                     interceptorRetriesUsed += 1;
                     attempt += 1;
                     continue;
                 }
-
-                throw normalizedError;
+                throw outcome.error;
             }
+
+            let parsedBody: unknown;
+            try {
+                parsedBody = await parseResponseBody(rawResponse, responseType, ctx.method);
+            } catch (bodyErr) {
+                let errToHandle: unknown = bodyErr;
+                if (req.signal?.aborted) {
+                    errToHandle = new HttpAbortError({
+                        method: ctx.method,
+                        url: ctx.url,
+                        correlationId,
+                        attempt,
+                        cause: bodyErr,
+                    });
+                    this.circuitBreaker?.releaseProbe(ctx.url, ctx.method, circuitGeneration);
+                } else if (
+                    isTimeout() ||
+                    (bodyErr instanceof DOMException && bodyErr.name === "TimeoutError")
+                ) {
+                    errToHandle = new HttpTimeoutError({
+                        method: ctx.method,
+                        url: ctx.url,
+                        correlationId,
+                        attempt,
+                        timeoutMs,
+                        cause: bodyErr,
+                    });
+                    this.circuitBreaker?.recordOutcome(
+                        ctx.url,
+                        ctx.method,
+                        { error: errToHandle },
+                        circuitGeneration,
+                    );
+                } else {
+                    this.circuitBreaker?.releaseProbe(ctx.url, ctx.method, circuitGeneration);
+                }
+
+                const outcome = await this.runErrorInterceptors<T>(errToHandle, ctx, false);
+                if ("fallbackResponse" in outcome) {
+                    return outcome.fallbackResponse;
+                }
+                throw outcome.error;
+            }
+
+            this.circuitBreaker?.recordOutcome(
+                ctx.url,
+                ctx.method,
+                { status: rawResponse.status },
+                circuitGeneration,
+            );
+
+            // req.parse and onResponse execute outside transport error handling so failures
+            // are never misclassified as HttpNetworkError, double-recorded, or retried.
+            const finalData = req.parse ? req.parse(parsedBody) : (parsedBody as T);
+            let result: HttpResponse<T> = {
+                status: rawResponse.status,
+                statusText: rawResponse.statusText,
+                ok: rawResponse.ok,
+                url: rawResponse.url || ctx.url,
+                headers: rawResponse.headers,
+                data: finalData,
+                correlationId,
+                durationMs:
+                    Temporal.Now.instant().epochMilliseconds - overallStart.epochMilliseconds,
+                attempts: attempt + 1,
+            };
+
+            for (const interceptor of [...this.interceptors]) {
+                if (interceptor.onResponse && matchesInterceptor(interceptor, ctx)) {
+                    const modified = await interceptor.onResponse(result, ctx);
+                    if (modified !== undefined) {
+                        result = modified;
+                    }
+                }
+            }
+
+            return result;
         }
     }
 

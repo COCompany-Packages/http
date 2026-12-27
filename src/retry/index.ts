@@ -1,3 +1,4 @@
+import { toFiniteNonNegative } from "../internal/guards.js";
 import type { HttpMethod, RetryPolicyOptions } from "../types/index.js";
 
 export const DEFAULT_RETRYABLE_STATUS_CODES: readonly number[] = [
@@ -65,14 +66,17 @@ export function parseRetryAfterMs(
     }
 
     try {
-        const target = Temporal.PlainDateTime.from({
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-        })
+        const target = Temporal.PlainDateTime.from(
+            {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+            },
+            { overflow: "reject" },
+        )
             .toZonedDateTime("UTC")
             .toInstant();
         return Math.max(0, target.epochMilliseconds - now.epochMilliseconds);
@@ -107,9 +111,9 @@ export function normalizeRetryPolicy(
         };
     }
     return {
-        maxRetries: Math.max(0, policy?.maxRetries ?? 2),
-        baseDelayMs: Math.max(0, policy?.baseDelayMs ?? 200),
-        maxDelayMs: Math.max(0, policy?.maxDelayMs ?? 5000),
+        maxRetries: Math.floor(toFiniteNonNegative(policy?.maxRetries, 2)),
+        baseDelayMs: toFiniteNonNegative(policy?.baseDelayMs, 200),
+        maxDelayMs: toFiniteNonNegative(policy?.maxDelayMs, 5000),
         jitter: policy?.jitter ?? true,
         retryableStatusCodes: policy?.retryableStatusCodes ?? DEFAULT_RETRYABLE_STATUS_CODES,
         respectRetryAfter: policy?.respectRetryAfter ?? true,
@@ -132,12 +136,18 @@ export function isMethodRetrySafe(
     return typeof idempotencyKey === "string" && idempotencyKey.trim().length > 0;
 }
 
+/**
+ * Computes exponential backoff delay with optional equal jitter (50%–100% of delay).
+ */
 export function computeBackoffDelayMs(
     attempt: number,
     policy: Pick<NormalizedRetryPolicy, "baseDelayMs" | "maxDelayMs" | "jitter">,
     randomFn: () => number = Math.random,
 ): number {
-    const exponential = Math.min(policy.maxDelayMs, policy.baseDelayMs * Math.pow(2, attempt));
+    const safeBase = toFiniteNonNegative(policy.baseDelayMs, 0);
+    const safeMax = toFiniteNonNegative(policy.maxDelayMs, 0);
+    const safeAttempt = toFiniteNonNegative(attempt, 0);
+    const exponential = Math.min(safeMax, safeBase * Math.pow(2, safeAttempt));
     if (!policy.jitter) {
         return exponential;
     }

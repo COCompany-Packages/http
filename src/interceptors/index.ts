@@ -1,3 +1,5 @@
+import { setHeader, setHeaderIfAbsent } from "../client/headers.js";
+import { testRegexSafely } from "../internal/guards.js";
 import type {
     HttpErrorInterceptorResult,
     HttpInterceptor,
@@ -25,7 +27,7 @@ export function matchesInterceptor(
         return ctx.url.includes(matcher);
     }
     if (matcher instanceof RegExp) {
-        return matcher.test(ctx.url);
+        return testRegexSafely(matcher, ctx.url);
     }
     if (matcher.methods && matcher.methods.length > 0 && !matcher.methods.includes(ctx.method)) {
         return false;
@@ -34,7 +36,7 @@ export function matchesInterceptor(
         const urlOk =
             typeof matcher.url === "string"
                 ? ctx.url.includes(matcher.url)
-                : matcher.url.test(ctx.url);
+                : testRegexSafely(matcher.url, ctx.url);
         if (!urlOk) {
             return false;
         }
@@ -49,7 +51,7 @@ export function matchesInterceptor(
         const hostOk =
             typeof matcher.host === "string"
                 ? host === matcher.host || host.endsWith(`.${matcher.host}`)
-                : matcher.host.test(host);
+                : testRegexSafely(matcher.host, host);
         if (!hostOk) {
             return false;
         }
@@ -216,7 +218,7 @@ export function createBearerAuthInterceptor(
         async onRequest(ctx: HttpRequestContext): Promise<void> {
             const token = (await getToken()).trim();
             if (token) {
-                ctx.headers[headerName] = `${scheme} ${token}`;
+                setHeader(ctx.headers, headerName, `${scheme} ${token}`);
             }
         },
     };
@@ -234,7 +236,7 @@ export function createApiKeyInterceptor(
         async onRequest(ctx: HttpRequestContext): Promise<void> {
             const resolved = typeof apiKey === "function" ? await apiKey() : apiKey;
             if (resolved.trim()) {
-                ctx.headers[headerName] = resolved.trim();
+                setHeader(ctx.headers, headerName, resolved.trim());
             }
         },
     };
@@ -250,9 +252,7 @@ export function createDefaultHeadersInterceptor(
         name: "default-headers",
         onRequest(ctx: HttpRequestContext): void {
             for (const [key, value] of Object.entries(headers)) {
-                if (ctx.headers[key] === undefined) {
-                    ctx.headers[key] = value;
-                }
+                setHeaderIfAbsent(ctx.headers, key, value);
             }
         },
     };
