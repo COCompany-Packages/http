@@ -6,6 +6,18 @@ Todas las publicaciones automáticas en npm y cambios de `@co-company/http` se r
 
 <!-- releases -->
 
+## [v1.2.1] - 2026-12-27
+
+- **Paquete npm:** [`@co-company/http@1.2.1`](https://www.npmjs.com/package/@co-company/http/v/1.2.1)
+- **Publicado en (UTC):** `2026-12-27T23:31:12.292791016Z`
+- **Tipo de versión:** `patch` | **Pipeline:** GitHub Actions | **Commit:** `3231260`
+
+### Correcciones
+- fix: bugs (`ac979e4`)
+
+### Mantenimiento y otros cambios
+- Merge branch 'main' of https://github.com/COCompany-Packages/http (`3231260`)
+
 ## [v1.2.0] - 2026-12-26
 
 - **Paquete npm:** [`@co-company/http@1.2.0`](https://www.npmjs.com/package/@co-company/http/v/1.2.0)
