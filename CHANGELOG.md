@@ -6,6 +6,15 @@ All automated npm releases and changes for `@co-company/http` are recorded in th
 
 <!-- releases -->
 
+## [v1.3.0] - 2027-01-01
+
+- **npm package:** [`@co-company/http@1.3.0`](https://www.npmjs.com/package/@co-company/http/v/1.3.0)
+- **Published at (UTC):** `2027-01-01T01:21:01.554092041Z`
+- **Release type:** `minor` | **Pipeline:** GitHub Actions | **Commit:** `269622d`
+
+### Features
+- feat: docs (`269622d`)
+
 ## [v1.2.1] - 2026-12-27
 
 - **npm package:** [`@co-company/http@1.2.1`](https://www.npmjs.com/package/@co-company/http/v/1.2.1)
