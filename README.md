@@ -365,6 +365,19 @@ import { createKoaHttpMiddleware } from '@co-company/http/koa';
 
 ---
 
+## Detailed Documentation (`docs/`)
+
+Every module and framework adapter has a dedicated bilingual API guide with complete type/interface/class/function reference tables and multiple concrete examples:
+
+| Folder | Guides |
+| --- | --- |
+| **`docs/core/`** | [client](./docs/core/client.md) · [types](./docs/core/types.md) · [errors](./docs/core/errors.md) |
+| **`docs/resilience/`** | [retry](./docs/resilience/retry.md) · [circuit-breaker](./docs/resilience/circuit-breaker.md) |
+| **`docs/pipeline/`** | [interceptors](./docs/pipeline/interceptors.md) · [oauth2](./docs/pipeline/oauth2.md) |
+| **`docs/adapters/`** | [angular](./docs/adapters/angular.md) · [express](./docs/adapters/express.md) · [nestjs](./docs/adapters/nestjs.md) · [fastify](./docs/adapters/fastify.md) · [hono](./docs/adapters/hono.md) · [koa](./docs/adapters/koa.md) |
+
+---
+
 ## Scripts
 
 ```bash

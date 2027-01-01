@@ -94,6 +94,10 @@
   },
   "files": [
     "dist",
+    "docs/core",
+    "docs/resilience",
+    "docs/pipeline",
+    "docs/adapters",
     "README.md",
     "README.es.md",
     "CHANGELOG.md",
